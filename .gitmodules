@@ -1,0 +1,6 @@
+[submodule "external/DeepGyro"]
+	path = external/DeepGyro
+	url = https://github.com/jannemus/DeepGyro.git
+[submodule "external/GyroDeblurNet"]
+	path = external/GyroDeblurNet
+	url = https://github.com/hmyang0727/GyroDeblurNet.git
