@@ -1,5 +1,8 @@
 # Uses DeepGyro to deblur images. DeepGyro (built on Keras with Tensorflow) uses IMU information in deblurring images.
 
+# Mustaniemi et al. (2019), "Gyroscope-Aided Motion Deblurring with Deep Networks", WACV 2019.
+# https://arxiv.org/abs/1810.00986
+
 from __future__ import annotations
 
 import importlib.util
@@ -20,7 +23,7 @@ DEEPGYRO_DIR = ROOT / "external" / "DeepGyro"
 
 
 def load_blur_utils():
-    """Load the upstream mathematical helpers without importing Keras."""
+    """Load the upstream mathematical helpers from DeepGyro without importing Keras."""
     path = DEEPGYRO_DIR / "preprocess" / "utils.py"
     if not path.is_file():
         raise FileNotFoundError(path)
@@ -29,17 +32,19 @@ def load_blur_utils():
     spec.loader.exec_module(module)
     return module
 
-# DeepGyro needs additional horizontal + vertical blur fields
+
+# DeepGyro needs horizontal and vertical blur fields to run.
+# This requires adapting Sensor Recorder Pro's gyroscope data to DeepGyro's blur-field generation code.
 def generate_blur_fields(record: SynchronizedFrame,
                          recording: PreprocessedRecording,
                          imu_to_camera: np.ndarray,
                          readout_sec: float,
                          utils
 ):
-    """Generate upstream blur fields using the first-row exposure start.
-    imu_to_camera maps column vectors in device axes to camera axes.
-    Assumes top-to-bottom rolling shutter in the encoded image.
+    """Generate upstream blur fields using DeepGyro's implementation.
+    Returns bx, by, the horizontal and vertical blur fields, respectively.
     """
+    # Validate camera calibration.
     if not record.valid:
         raise ValueError(f"Invalid frame: {record.error}")
     if not np.isfinite(readout_sec) or readout_sec <= 0:
@@ -50,21 +55,28 @@ def generate_blur_fields(record: SynchronizedFrame,
             or not np.isclose(np.linalg.det(R), 1, atol=1e-6)):
         raise ValueError("imu_to_camera must be a proper 3x3 rotation")
 
+    # Calculate exposure and readout intervals
+    # Methodology is from Mustaniemi et al. (2019), Section 3.3, Equation (4)
     metadata = record.frame.metadata
     height, width = record.frame.image_bgr.shape[:2]
     start = record.imu_interval_sec[0]
     dt = readout_sec / height
     ne = max(1, round(metadata.exposure_sec / dt))
-    # Upstream computeRotations returns N-1 orientations; provide enough
-    # samples for every row and its exposure endpoint.
     relative = np.arange(height + ne + 1, dtype=float) * dt
     end = max(start + relative[-1], record.imu_interval_sec[1] + readout_sec)
+    
+    # Get gyroscope samples and interpolate to the exposure + readout interval.
     samples = interpolate_gyroscope(recording.gyroscope, start, end,
                                     max_gap_sec=recording.max_gap_sec)
     times = samples.sensor_sec - start
     gyro = np.column_stack([np.interp(relative, times, samples.values[:, axis])
                             for axis in range(3)])
+    
+    # Gyroscope measurements to camera coordinates.
     gyro = gyro @ R.T
+    
+    # Calculates the blur field using DeepGyro's implementation.
+    # This basically does Equations (1) and (3)-(5) from Mustaniemi et al. (2019).
     rotations = utils.computeRotations(gyro, relative)
     bx, by = utils.computeBlurfield(rotations, metadata.intrinsics, ne, height, width)
     return bx, by    
