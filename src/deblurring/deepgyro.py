@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
@@ -31,8 +30,12 @@ def load_blur_utils():
     return module
 
 # DeepGyro needs additional horizontal + vertical blur fields
-def generate_blur_fields(record: SynchronizedFrame, recording: PreprocessedRecording,
-                         imu_to_camera: np.ndarray, readout_sec: float, utils):
+def generate_blur_fields(record: SynchronizedFrame,
+                         recording: PreprocessedRecording,
+                         imu_to_camera: np.ndarray,
+                         readout_sec: float,
+                         utils
+):
     """Generate upstream blur fields using the first-row exposure start.
     imu_to_camera maps column vectors in device axes to camera axes.
     Assumes top-to-bottom rolling shutter in the encoded image.
@@ -64,12 +67,16 @@ def generate_blur_fields(record: SynchronizedFrame, recording: PreprocessedRecor
     gyro = gyro @ R.T
     rotations = utils.computeRotations(gyro, relative)
     bx, by = utils.computeBlurfield(rotations, metadata.intrinsics, ne, height, width)
-    return bx, by
+    return bx, by    
 
 
-def prepare_input(recording: PreprocessedRecording, directory: Path,
-                  imu_to_camera: np.ndarray, readout_sec: float) -> list[str]:
+def prepare_input(recording: PreprocessedRecording,
+                  directory: str | Path, 
+                  imu_to_camera: np.ndarray,
+                  readout_sec: float
+) -> list[str]:
     """Write matching image and blur-field PNGs for selected valid frames."""
+    directory = Path(directory).resolve()
     utils = load_blur_utils()
     for folder in ("blurred", "blurx", "blury"):
         (directory / folder).mkdir(parents=True, exist_ok=True)
@@ -89,10 +96,12 @@ def prepare_input(recording: PreprocessedRecording, directory: Path,
     return names
 
 
-def run_deepgyro(recording: PreprocessedRecording, output_directory: str | Path, *,
-                 imu_to_camera: np.ndarray, readout_sec: float,
-                 python_executable: str | Path = sys.executable) -> list[Path]:
-    """Generate fields, execute upstream inference and collect its outputs."""
+def run_deepgyro(input_directory: str | Path, 
+                output_directory: str | Path,
+                python_executable: str | Path = sys.executable
+) -> list[Path]:
+    """Run DeepGyro on images depending on the inputted directory."""
+    directory = Path(input_directory).resolve()
     output = Path(output_directory).resolve()
     script = DEEPGYRO_DIR / "deepgyro.py"
     weights = DEEPGYRO_DIR / "checkpoints" / "DeepGyro.hdf5"
@@ -100,15 +109,26 @@ def run_deepgyro(recording: PreprocessedRecording, output_directory: str | Path,
     for path in (script, weights):
         if not path.is_file():
             raise FileNotFoundError(path)
-    with TemporaryDirectory(prefix="deepgyro_") as temporary:
-        directory = Path(temporary)
-        names = prepare_input(recording, directory, imu_to_camera, readout_sec)
-        for name in names:
-            for path in (model_output / name, output / name):
-                if path.exists():
-                    raise FileExistsError(path)
-        subprocess.run([str(python_executable), str(script), "-i", str(directory)],
-                       cwd=DEEPGYRO_DIR, check=True)
+    for folder in ("blurred", "blurx", "blury"):
+        if not (directory / folder).is_dir():
+            raise FileNotFoundError(directory / folder)
+    
+    names = sorted(
+        path.name
+        for path in (directory / "blurred").iterdir()
+        if path.is_file() and path.suffix.lower() == ".png"
+    )
+    if not names:
+        raise ValueError("No input images found")
+    for name in names:
+        for folder in ("blurx", "blury"):
+            path = directory / folder / name
+            if not path.is_file():
+                raise FileNotFoundError(path)
+        for path in (model_output / name, output / name):
+            if path.exists():
+                raise FileExistsError(path)
+        subprocess.run([str(python_executable), str(script), "-i", str(directory)], cwd=DEEPGYRO_DIR, check=True)
         for name in names:
             if not (model_output / name).is_file():
                 raise FileNotFoundError(model_output / name)
