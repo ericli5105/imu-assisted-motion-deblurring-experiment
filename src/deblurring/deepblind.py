@@ -10,10 +10,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[2]
 DEEPGYRO_DIR = ROOT / "external" / "DeepGyro"
 
-def get_input(
-    input_directory: Path,
-    working_directory: Path
-) -> list[str]:
+def get_input(input_directory: Path, working_directory: Path) -> list[str]:
     """Prepare images in the directory structure expected by DeepBlind."""
 
     blurred_directory = working_directory / "blurred"
