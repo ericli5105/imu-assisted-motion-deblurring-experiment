@@ -101,8 +101,7 @@ def load_manifest(path: str | Path) -> dict:
 def stream_file(manifest_path: str | Path,
                 manifest: dict,
                 stream: str,
-                field: str
-) -> Path:
+                field: str) -> Path:
     try:
         value = manifest["streams"][stream][field]
     except (KeyError, TypeError) as exc:
@@ -139,8 +138,7 @@ def load_camera_metadata(path: str | Path) -> tuple[FrameMetadata, ...]:
 def extract_frames(video_path: str | Path,
                    metadata_path: str | Path, *,
                    frame_indices: Iterable[int] | None = None,
-                   validate_full_video: bool = True
-) -> tuple[CameraFrame, ...]:
+                   validate_full_video: bool = True) -> tuple[CameraFrame, ...]:
     metadata = load_camera_metadata(metadata_path)
     indices = list(range(len(metadata))) if frame_indices is None else list(frame_indices)
     if not indices or any(isinstance(i, (bool, np.bool_)) or not isinstance(i, (int, np.integer))
@@ -176,8 +174,7 @@ def extract_frames(video_path: str | Path,
 
 
 def save_frames(recording: PreprocessedRecording,
-                output_directory: str | Path
-) -> tuple[Path, ...]:
+                output_directory: str | Path) -> tuple[Path, ...]:
     output = Path(output_directory).resolve()
     if output.is_relative_to(recording.manifest_path.parent):
         raise ValueError("Save extracted frames outside the raw recording directory")
@@ -206,8 +203,7 @@ def load_gyroscope(path: str | Path) -> GyroscopeData:
 def interpolate_gyroscope(gyro: GyroscopeData,
                           start_sec: float,
                           end_sec: float, *,
-                          max_gap_sec: float
-) -> GyroscopeData:
+                          max_gap_sec: float) -> GyroscopeData:
     """Return interpolated boundaries plus every interior raw gyro sample."""
     if not np.isfinite([start_sec, end_sec, max_gap_sec]).all() or end_sec <= start_sec or max_gap_sec <= 0:
         raise ValueError("Invalid interval or maximum sample gap")
@@ -225,8 +221,7 @@ def interpolate_gyroscope(gyro: GyroscopeData,
 
 
 def exposure_interval(metadata: FrameMetadata,
-                      anchor: Literal["start", "midpoint", "end"]
-) -> tuple[float, float]:
+                      anchor: Literal["start", "midpoint", "end"]) -> tuple[float, float]:
     fractions = {"start": 0.0, "midpoint": 0.5, "end": 1.0}
     if anchor not in fractions:
         raise ValueError("Exposure anchor must be start, midpoint or end")
@@ -241,8 +236,7 @@ def synchronize_frames(frames: Iterable[CameraFrame],
                        gyro: GyroscopeData, *,
                        exposure_anchor: Literal["start", "midpoint", "end"],
                        max_gap_sec: float, 
-                       camera_to_imu_offset_sec: float
-) -> tuple[SynchronizedFrame, ...]:
+                       camera_to_imu_offset_sec: float) -> tuple[SynchronizedFrame, ...]:
     if not np.isfinite([max_gap_sec, camera_to_imu_offset_sec]).all() or max_gap_sec <= 0:
         raise ValueError("Invalid offset or maximum sample gap")
     records = []
@@ -263,8 +257,7 @@ def preprocess_recording(manifest_path: str | Path,
                          timing_note: str, max_gap_sec: float,
                          camera_to_imu_offset_sec: float = 0.0,
                          frame_indices: Iterable[int] | None = None,
-                         validate_full_video: bool = True
-) -> PreprocessedRecording:
+                         validate_full_video: bool = True) -> PreprocessedRecording:
     """Load one recording; positive offset queries later gyro timestamps.
 
     timing_note must document the evidence or assumption for exposure_anchor.

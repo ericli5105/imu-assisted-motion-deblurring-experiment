@@ -4,3 +4,6 @@
 [submodule "external/GyroDeblurNet"]
 	path = external/GyroDeblurNet
 	url = https://github.com/hmyang0727/GyroDeblurNet.git
+[submodule "external/GyroDVD"]
+	path = external/GyroDVD
+	url = https://github.com/rimchang/GyroDVD.git
