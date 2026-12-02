@@ -34,8 +34,7 @@ def get_input(input_directory: Path, working_directory: Path) -> list[str]:
 def run_deepblind(
     input_directory: str | Path,
     output_directory: str | Path,
-    python_executable: str | Path = sys.executable
-) -> list[Path]:
+    python_executable: str | Path = sys.executable) -> list[Path]:
     """Run DeepBlind on a directory of blurred images."""
 
     input_directory = Path(input_directory).resolve()

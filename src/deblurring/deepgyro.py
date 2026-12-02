@@ -39,8 +39,7 @@ def generate_blur_fields(record: SynchronizedFrame,
                          recording: PreprocessedRecording,
                          imu_to_camera: np.ndarray,
                          readout_sec: float,
-                         utils
-):
+                         utils):
     """Generate upstream blur fields using DeepGyro's implementation.
     Returns bx, by, the horizontal and vertical blur fields, respectively.
     """
@@ -85,8 +84,7 @@ def generate_blur_fields(record: SynchronizedFrame,
 def prepare_input(recording: PreprocessedRecording,
                   directory: str | Path, 
                   imu_to_camera: np.ndarray,
-                  readout_sec: float
-) -> list[str]:
+                  readout_sec: float) -> list[str]:
     """Write matching image and blur-field PNGs for selected valid frames."""
     directory = Path(directory).resolve()
     utils = load_blur_utils()
@@ -110,8 +108,7 @@ def prepare_input(recording: PreprocessedRecording,
 
 def run_deepgyro(input_directory: str | Path, 
                 output_directory: str | Path,
-                python_executable: str | Path = sys.executable
-) -> list[Path]:
+                python_executable: str | Path = sys.executable) -> list[Path]:
     """Run DeepGyro on images depending on the inputted directory."""
     directory = Path(input_directory).resolve()
     output = Path(output_directory).resolve()
