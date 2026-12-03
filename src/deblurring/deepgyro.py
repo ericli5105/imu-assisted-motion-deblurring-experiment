@@ -34,7 +34,7 @@ def load_blur_utils():
 
 
 # DeepGyro needs horizontal and vertical blur fields to run.
-# This requires adapting Sensor Recorder Pro's gyroscope data to DeepGyro's blur-field generation code.
+# This requires adapting Sensor Logger's gyroscope data to DeepGyro's blur-field generation code.
 def generate_blur_fields(record: SynchronizedFrame,
                          recording: PreprocessedRecording,
                          imu_to_camera: np.ndarray,
@@ -137,10 +137,11 @@ def run_deepgyro(input_directory: str | Path,
         for path in (model_output / name, output / name):
             if path.exists():
                 raise FileExistsError(path)
-        subprocess.run([str(python_executable), str(script), "-i", str(directory)], cwd=DEEPGYRO_DIR, check=True)
-        for name in names:
-            if not (model_output / name).is_file():
-                raise FileNotFoundError(model_output / name)
-        output.mkdir(parents=True, exist_ok=True)
-        return [Path(shutil.move(str(model_output / name), str(output / name)))
-                for name in names]
+
+    subprocess.run([str(python_executable), str(script), "-i", str(directory)], cwd=DEEPGYRO_DIR, check=True)
+    for name in names:
+        if not (model_output / name).is_file():
+            raise FileNotFoundError(model_output / name)
+    output.mkdir(parents=True, exist_ok=True)
+    return [Path(shutil.move(str(model_output / name), str(output / name)))
+            for name in names]

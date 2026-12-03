@@ -1,23 +1,17 @@
-# Extracts frames and synchronizes IMU data with each frame using OpenCV
+# Extracts images and synchronizes IMU data with each image.
 
 from __future__ import annotations
 
 import csv
-import json
 
 import cv2
 import numpy as np
 
+from PIL import Image
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Iterable, Literal
 
-# AVFoundation - Apple's framework used to capture camera footage
-# CoreMotion   - Apple's framework used to access IMU measurements
-COMMON_SENSOR_CLOCK = (
-    "monotonic host clock seconds; same time base used by AVFoundation capture "
-    "timestamps after conversion, CoreMotion timestamps, and derived geo_location timestamps"
-)
 
 ## Data Structures ##
 @dataclass(frozen=True)
@@ -91,85 +85,84 @@ def read_csv(path: str | Path, required: tuple[str, ...]) -> list[dict[str, str]
     return rows
 
 
-def load_manifest(path: str | Path) -> dict:
-    manifest = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-    if not isinstance(manifest, dict):
-        raise ValueError("Manifest must be a JSON object")
-    return manifest
-
-
-def stream_file(manifest_path: str | Path,
-                manifest: dict,
-                stream: str,
-                field: str) -> Path:
-    try:
-        value = manifest["streams"][stream][field]
-    except (KeyError, TypeError) as exc:
-        raise ValueError(f"Missing streams.{stream}.{field}") from exc
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"Invalid streams.{stream}.{field}")
-    root = Path(manifest_path).resolve().parent
-    path = (root / value).resolve()
-    if not path.is_relative_to(root):
-        raise ValueError(f"Stream path escapes recording directory: {value}")
-    return path
-
+def load_metadata(path: str | Path) -> dict:
+    """Loads Sensor Logger's recording-level Metadata.csv."""
+    rows = read_csv(path, ("recording epoch time",))
+    if len(rows) != 1:
+        raise ValueError("Expected one recording metadata row")
+    return rows[0]
 
 
 ## Camera frames ##
-def load_camera_metadata(path: str | Path) -> tuple[FrameMetadata, ...]:
-    fields = ("frame_index", "sensor_sec", "exposure_sec", "width_px", "height_px",
-              "fx_px", "fy_px", "cx_px", "cy_px")
-    metadata = []
-    for index, row in enumerate(read_csv(path, fields)):
-        frame_index = int(row["frame_index"])
-        w, h = int(row["width_px"]), int(row["height_px"])
-        t, exp, fx, fy, cx, cy = (float(row[k]) for k in
-                                  ("sensor_sec", "exposure_sec", "fx_px", "fy_px", "cx_px", "cy_px"))
-        if frame_index != index or (metadata and t <= metadata[-1].sensor_sec):
-            raise ValueError(f"{path}: invalid frame index or timestamp at row {index}")
-        if not np.isfinite([t, exp, fx, fy, cx, cy]).all() or min(w, h, exp, fx, fy) <= 0:
-            raise ValueError(f"{path}: invalid camera metadata at row {index}")
-        K = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]], dtype=float)
-        metadata.append(FrameMetadata(index, t, exp, w, h, K))
-    return tuple(metadata)
+def extract_frames(camera_directory: str | Path,
+                   intrinsics: np.ndarray, *,
+                   origin_ns: int,
+                   frame_indices: Iterable[int] | None = None,) -> tuple[CameraFrame, ...]:
+    """Load images from PATH in timestamp order."""
+    K = np.asarray(intrinsics, dtype=float)
+    # Validate camera calibration.
+    if (K.shape != (3, 3) or not np.isfinite(K).all()
+            or min(K[0, 0], K[1, 1]) <= 0
+            or not np.allclose(K[2], [0, 0, 1])
+            or abs(np.linalg.det(K)) < 1e-12):
+        raise ValueError("Supply a valid externally calibrated intrinsic matrix")
 
+    # Validate image files and timestamps.
+    paths = sorted(
+        (p for p in Path(camera_directory).iterdir()
+         if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg")),
+        key=lambda p: int(p.stem)
+    )
+    if not paths:
+        raise ValueError("No JPEG images found")
+    timestamps = [int(p.stem) for p in paths]
+    if any(b <= a for a, b in zip(timestamps, timestamps[1:])):
+        raise ValueError("Image timestamps must be strictly increasing")
 
-def extract_frames(video_path: str | Path,
-                   metadata_path: str | Path, *,
-                   frame_indices: Iterable[int] | None = None,
-                   validate_full_video: bool = True) -> tuple[CameraFrame, ...]:
-    metadata = load_camera_metadata(metadata_path)
-    indices = list(range(len(metadata))) if frame_indices is None else list(frame_indices)
+    # Validate frame indices and select frames.
+    indices = list(range(len(paths))) if frame_indices is None else list(frame_indices)
     if not indices or any(isinstance(i, (bool, np.bool_)) or not isinstance(i, (int, np.integer))
                           for i in indices):
         raise ValueError("Select at least one integer frame index")
-    selected = set(indices)
-    if len(selected) != len(indices) or min(selected) < 0 or max(selected) >= len(metadata):
-        raise ValueError("Frame indices must be unique and within metadata range")
-    last_selected = max(selected)
-    capture = cv2.VideoCapture(str(video_path))
-    frames, count = [], 0
-    try:
-        if not capture.isOpened():
-            raise ValueError(f"Cannot open video: {video_path}")
-        capture.set(cv2.CAP_PROP_ORIENTATION_AUTO, 0)
-        while validate_full_video or count <= last_selected:
-            success, image = capture.read()
-            if not success:
-                break
-            if count >= len(metadata):
-                raise ValueError("Video has more frames than camera metadata")
-            info = metadata[count]
-            if image is None or image.shape != (info.height_px, info.width_px, 3) or image.dtype != np.uint8:
-                raise ValueError(f"Frame {count}: decoded geometry or pixel format mismatch")
-            if count in selected:
-                frames.append(CameraFrame(info, image))
-            count += 1
-        if len(frames) != len(selected) or (validate_full_video and count != len(metadata)):
-            raise ValueError("Video is truncated or does not match camera metadata")
-    finally:
-        capture.release()
+    if len(set(indices)) != len(indices) or min(indices) < 0 or max(indices) >= len(paths):
+        raise ValueError("Frame indices must be unique and within image range")
+
+    # Load images and metadata for the selected frames.
+    frames = []
+    geometry = None
+    for index in sorted(indices):
+        path = paths[index]
+        # Sensor Logger filenames store epoch milliseconds. Subtract the
+        # same integer nanosecond origin used for the gyroscope.
+        sensor_sec = (int(path.stem) * 1_000_000 - origin_ns) * 1e-9
+
+        # EXIF ExposureTime (tag ID is 33434) is in seconds.
+        with Image.open(path) as jpeg:
+            exif = jpeg.getexif()
+            exposure = exif.get_ifd(34665).get(33434, exif.get(33434))
+        if exposure is None:
+            raise ValueError(f"{path}: missing EXIF exposure duration")
+        exposure_sec = float(exposure)
+        if not np.isfinite(exposure_sec) or exposure_sec <= 0:
+            raise ValueError(f"{path}: invalid EXIF exposure duration")
+
+        # OpenCV normally applies EXIF orientation; disable this so the
+        # camera matrix and pixel axes remain in the stored image geometry.
+        image = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        if image is None:
+            raise OSError(f"Cannot read image: {path}")
+        
+        # Resize image to match camera intrinsic matrix
+        image = cv2.resize(image, (1920, 1080), interpolation=cv2.INTER_AREA)
+        
+        h, w = image.shape[:2]
+        if geometry is None:
+            geometry = (h, w)
+        elif geometry != (h, w):
+            raise ValueError("A single intrinsic matrix requires consistent image dimensions")
+        
+        info = FrameMetadata(index, sensor_sec, exposure_sec, w, h, K.copy())
+        frames.append(CameraFrame(info, image))
     return tuple(frames)
 
 
@@ -193,11 +186,13 @@ def save_frames(recording: PreprocessedRecording,
 
 
 ## Gyroscope Processing & Synchronization ##
-def load_gyroscope(path: str | Path) -> GyroscopeData:
-    fields = ("sensor_sec", "gx_rad_s", "gy_rad_s", "gz_rad_s")
-    data = np.array([[float(row[k]) for k in fields] for row in read_csv(path, fields)])
-    data = data[np.argsort(data[:, 0], kind="stable")]
-    return GyroscopeData(data[:, 0], data[:, 1:])
+def load_gyroscope(path: str | Path, *, origin_ns: int) -> GyroscopeData:
+    """Load gyroscope measurements from Sensor Logger's CSV export."""
+    rows = read_csv(path, ("time", "x", "y", "z"))
+    timestamps = np.array([int(row["time"]) - origin_ns for row in rows], dtype=np.int64)
+    values = np.array([[float(row[k]) for k in ("x", "y", "z")] for row in rows])
+    order = np.argsort(timestamps, kind="stable")
+    return GyroscopeData(timestamps[order] * 1e-9, values[order])
 
 
 def interpolate_gyroscope(gyro: GyroscopeData,
@@ -251,35 +246,33 @@ def synchronize_frames(frames: Iterable[CameraFrame],
     return tuple(records)
 
 
-def preprocess_recording(manifest_path: str | Path, 
-                         camera_stream: str, *,
+def preprocess_recording(recording_directory: str | Path,
+                         intrinsics: np.ndarray, *,
                          exposure_anchor: Literal["start", "midpoint", "end"],
                          timing_note: str, max_gap_sec: float,
                          camera_to_imu_offset_sec: float = 0.0,
-                         frame_indices: Iterable[int] | None = None,
-                         validate_full_video: bool = True) -> PreprocessedRecording:
-    """Load one recording; positive offset queries later gyro timestamps.
-
-    timing_note must document the evidence or assumption for exposure_anchor.
-    Zero offset is an assumption of no additional correction, not calibration.
-    Invalid gyro coverage is retained so image-only inference remains possible.
-    """
-    path = Path(manifest_path).resolve()
-    manifest = load_manifest(path)
-    time_model = manifest.get("time_model")
-    if not isinstance(time_model, dict) or time_model.get("sensor_sec") != COMMON_SENSOR_CLOCK:
-        raise ValueError("Unrecognized sensor clock; verify recording time model")
+                         frame_indices: Iterable[int] | None = None) -> PreprocessedRecording:
+    """"""
+    directory = Path(recording_directory).resolve()
+    path = directory / "Metadata.csv"
+    metadata = load_metadata(path)
+    origin_ns = int(metadata["recording epoch time"]) * 1_000_000
     if not isinstance(timing_note, str) or not timing_note.strip():
         raise ValueError("Document exposure timing evidence or assumption")
     if exposure_anchor not in ("start", "midpoint", "end"):
         raise ValueError("Invalid exposure anchor")
-    if not np.isfinite([max_gap_sec, camera_to_imu_offset_sec]).all() or max_gap_sec <= 0:
-        raise ValueError("Invalid offset or maximum sample gap")
-    gyro = load_gyroscope(stream_file(path, manifest, "gyroscope", "file"))
-    frames = extract_frames(stream_file(path, manifest, camera_stream, "media_file"),
-                            stream_file(path, manifest, camera_stream, "index_file"),
-                            frame_indices=frame_indices, validate_full_video=validate_full_video)
+    
+    # Load gyroscope and camera frames, then synchronize them.
+    gyro = load_gyroscope(directory / "Gyroscope.csv", origin_ns=origin_ns)
+    frames = extract_frames(directory / "Camera", intrinsics,
+                            origin_ns=origin_ns, frame_indices=frame_indices)
     records = synchronize_frames(frames, gyro, exposure_anchor=exposure_anchor,
                                  max_gap_sec=max_gap_sec, camera_to_imu_offset_sec=camera_to_imu_offset_sec)
-    return PreprocessedRecording(records, gyro, manifest, path, camera_stream,
+    # Retain the original field names for compatibility with model wrappers.
+    manifest = {"source": "Sensor Logger", "metadata": metadata,
+                "timestamp_origin_ns": origin_ns,
+                "camera_timestamp_source": "JPEG filename (epoch milliseconds)",
+                "gyro_timestamp_source": "Gyroscope.csv time (epoch nanoseconds)",
+                "image_orientation": "stored pixels; EXIF rotation not applied"}
+    return PreprocessedRecording(records, gyro, manifest, path, "Camera",
                                  exposure_anchor, timing_note, camera_to_imu_offset_sec, max_gap_sec)
