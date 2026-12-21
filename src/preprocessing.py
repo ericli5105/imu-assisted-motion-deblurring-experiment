@@ -97,7 +97,11 @@ def load_metadata(path: str | Path) -> dict:
 def extract_frames(camera_directory: str | Path,
                    intrinsics: np.ndarray, *,
                    origin_ns: int,
-                   frame_indices: Iterable[int] | None = None,) -> tuple[CameraFrame, ...]:
+                   frame_indices: Iterable[int] | None = None,
+                   calib_width: int,
+                   calib_height: int,
+                   img_width: int,
+                   img_height: int) -> tuple[CameraFrame, ...]:
     """Load images from PATH in timestamp order."""
     K = np.asarray(intrinsics, dtype=float)
     # Validate camera calibration.
@@ -106,6 +110,11 @@ def extract_frames(camera_directory: str | Path,
             or not np.allclose(K[2], [0, 0, 1])
             or abs(np.linalg.det(K)) < 1e-12):
         raise ValueError("Supply a valid externally calibrated intrinsic matrix")
+    
+    # Scale the intrinsic matrix to match the resized image dimensions
+    scale_x = img_width / calib_width
+    scale_y = img_height / calib_height
+    K[:2, :2] *= np.array([[scale_x, 0], [0, scale_y]])
 
     # Validate image files and timestamps.
     paths = sorted(
@@ -153,7 +162,7 @@ def extract_frames(camera_directory: str | Path,
             raise OSError(f"Cannot read image: {path}")
         
         # Resize image to match camera intrinsic matrix
-        image = cv2.resize(image, (1920, 1080), interpolation=cv2.INTER_AREA)
+        image = cv2.resize(image, (img_width, img_height), interpolation=cv2.INTER_AREA)
         
         h, w = image.shape[:2]
         if geometry is None:
@@ -251,8 +260,12 @@ def preprocess_recording(recording_directory: str | Path,
                          exposure_anchor: Literal["start", "midpoint", "end"],
                          timing_note: str, max_gap_sec: float,
                          camera_to_imu_offset_sec: float = 0.0,
-                         frame_indices: Iterable[int] | None = None) -> PreprocessedRecording:
-    """"""
+                         frame_indices: Iterable[int] | None = None,
+                         calib_width: int,
+                         calib_height: int,
+                         img_width: int,
+                         img_height: int) -> PreprocessedRecording:
+    """Calls the above functions to load and synchronize a Sensor Logger recording."""
     directory = Path(recording_directory).resolve()
     path = directory / "Metadata.csv"
     metadata = load_metadata(path)
@@ -265,7 +278,9 @@ def preprocess_recording(recording_directory: str | Path,
     # Load gyroscope and camera frames, then synchronize them.
     gyro = load_gyroscope(directory / "Gyroscope.csv", origin_ns=origin_ns)
     frames = extract_frames(directory / "Camera", intrinsics,
-                            origin_ns=origin_ns, frame_indices=frame_indices)
+                            origin_ns=origin_ns, frame_indices=frame_indices, 
+                            calib_width=calib_width, calib_height=calib_height, 
+                            img_width=img_width, img_height=img_height)
     records = synchronize_frames(frames, gyro, exposure_anchor=exposure_anchor,
                                  max_gap_sec=max_gap_sec, camera_to_imu_offset_sec=camera_to_imu_offset_sec)
     # Retain the original field names for compatibility with model wrappers.

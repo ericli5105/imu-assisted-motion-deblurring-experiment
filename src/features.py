@@ -13,7 +13,7 @@ def detect_features(image, algorithm="SIFT"):
     if algorithm == "SIFT":
         detector = cv2.SIFT_create()
     elif algorithm == "ORB":
-        detector = cv2.ORB_create()
+        detector = cv2.ORB_create(nfeatures=8000)
     else:
         raise ValueError(f"Unsupported algorithm: {algorithm}")
 
