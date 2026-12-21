@@ -67,5 +67,3 @@ If you use this software in your research, please cite it using the following Bi
   year = {2026},
   url = {https://github.com/ericli5105/imu-assisted-motion-deblurring-experiment.git}
 }
-
-This repository uses the given weights for DeepGyro, found in external/DeepGyro/checkpoints.
